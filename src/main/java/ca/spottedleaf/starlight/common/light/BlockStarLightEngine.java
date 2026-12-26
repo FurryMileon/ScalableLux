@@ -3,17 +3,17 @@ package ca.spottedleaf.starlight.common.light;
 import ca.spottedleaf.starlight.common.blockstate.ExtendedAbstractBlockState;
 import ca.spottedleaf.starlight.common.chunk.ExtendedChunk;
 import net.minecraft.core.BlockPos;
+import net.minecraft.util.SimpleBitStorage;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.LightChunkGetter;
+import net.minecraft.world.level.chunk.Palette;
 import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Set;
 
 public final class BlockStarLightEngine extends StarLightEngine {
@@ -192,9 +192,8 @@ public final class BlockStarLightEngine extends StarLightEngine {
         this.performLightDecrease(lightAccess);
     }
 
-    protected List<BlockPos> getSources(final LightChunkGetter lightAccess, final ChunkAccess chunk) {
-        final List<BlockPos> sources = new ArrayList<>();
-
+    // gives each emitting block of the chunk its own light level and queues it for propagation, in section and index order
+    protected final void queueSources(final ChunkAccess chunk) {
         final int offX = chunk.getPos().x() << 4;
         final int offZ = chunk.getPos().z() << 4;
 
@@ -212,48 +211,64 @@ public final class BlockStarLightEngine extends StarLightEngine {
                 continue;
             }
             final PalettedContainer<BlockState> states = section.states;
+            final PalettedContainer.Data<BlockState> data = states.data;
             final int offY = sectionY << 4;
 
-            for (int index = 0; index < (16 * 16 * 16); ++index) {
-                final BlockState state = states.get(index);
-                if (state.getLightEmission() <= 0) {
-                    continue;
+            // index = x | (z << 4) | (y << 8)
+            if (data.storage() instanceof SimpleBitStorage storage && storage.getBits() == 4) {
+                // almost every section: 16 palette ids per long, so find the emitting ids once and only test those
+                final Palette<BlockState> palette = data.palette();
+                int emittingIds = 0;
+                for (int id = 0, len = palette.getSize(); id < len; ++id) {
+                    if (palette.valueFor(id).getLightEmission() > 0) {
+                        emittingIds |= 1 << id;
+                    }
                 }
-
-                // index = x | (z << 4) | (y << 8)
-                sources.add(new BlockPos(offX | (index & 15), offY | (index >>> 8), offZ | ((index >>> 4) & 15)));
+                final long[] words = storage.getRaw();
+                for (int i = 0; i < words.length; ++i) {
+                    long word = words[i];
+                    for (int index = i * 16, end = index + 16; index < end; ++index, word >>>= 4) {
+                        final int id = (int)word & 0xF;
+                        if ((emittingIds & (1 << id)) != 0) {
+                            this.queueSource(palette.valueFor(id), offX | (index & 15), offY | (index >>> 8), offZ | ((index >>> 4) & 15));
+                        }
+                    }
+                }
+            } else {
+                for (int index = 0; index < (16 * 16 * 16); ++index) {
+                    final BlockState state = states.get(index);
+                    if (state.getLightEmission() > 0) {
+                        this.queueSource(state, offX | (index & 15), offY | (index >>> 8), offZ | ((index >>> 4) & 15));
+                    }
+                }
             }
         }
+    }
 
-        return sources;
+    private void queueSource(final BlockState blockState, final int x, final int y, final int z) {
+        final int emittedLight = blockState.getLightEmission() & this.emittedLightMask;
+
+        if (emittedLight <= this.getLightLevel(x, y, z)) {
+            // some other source is brighter
+            return;
+        }
+
+        this.appendToIncreaseQueue(
+                ((x + (z << 6) + (y << (6 + 6)) + this.coordinateOffset) & ((1L << (6 + 6 + 16)) - 1))
+                        | (emittedLight & 0xFL) << (6 + 6 + 16)
+                        | (((long)ALL_DIRECTIONS_BITSET) << (6 + 6 + 16 + 4))
+                        | (((ExtendedAbstractBlockState)blockState).scalablelux$isConditionallyFullOpaque() ? FLAG_HAS_SIDED_TRANSPARENT_BLOCKS : 0)
+        );
+
+
+        // propagation wont set this for us
+        this.setLightLevel(x, y, z, emittedLight);
     }
 
     @Override
     public void lightChunk(final LightChunkGetter lightAccess, final ChunkAccess chunk, final boolean needsEdgeChecks) {
         // setup sources
-        final int emittedMask = this.emittedLightMask;
-        final List<BlockPos> positions = this.getSources(lightAccess, chunk);
-        for (int i = 0, len = positions.size(); i < len; ++i) {
-            final BlockPos pos = positions.get(i);
-            final BlockState blockState = this.getBlockState(pos.getX(), pos.getY(), pos.getZ());
-            final int emittedLight = blockState.getLightEmission() & emittedMask;
-
-            if (emittedLight <= this.getLightLevel(pos.getX(), pos.getY(), pos.getZ())) {
-                // some other source is brighter
-                continue;
-            }
-
-            this.appendToIncreaseQueue(
-                    ((pos.getX() + (pos.getZ() << 6) + (pos.getY() << (6 + 6)) + this.coordinateOffset) & ((1L << (6 + 6 + 16)) - 1))
-                            | (emittedLight & 0xFL) << (6 + 6 + 16)
-                            | (((long)ALL_DIRECTIONS_BITSET) << (6 + 6 + 16 + 4))
-                            | (((ExtendedAbstractBlockState)blockState).scalablelux$isConditionallyFullOpaque() ? FLAG_HAS_SIDED_TRANSPARENT_BLOCKS : 0)
-            );
-
-
-            // propagation wont set this for us
-            this.setLightLevel(pos.getX(), pos.getY(), pos.getZ(), emittedLight);
-        }
+        this.queueSources(chunk);
 
         if (needsEdgeChecks) {
             // not required to propagate here, but this will reduce the hit of the edge checks

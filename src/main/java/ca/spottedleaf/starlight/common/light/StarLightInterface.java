@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.StampedLock;
 import java.util.function.Consumer;
@@ -576,7 +577,11 @@ public final class StarLightInterface {
         try {
             LightQueue.ChunkTasks task;
             while ((task = queue.removeFirstTask()) != null) {
-                handleUpdateInternal(task, skyEngine, blockEngine);
+                try {
+                    handleUpdateInternal(task, skyEngine, blockEngine);
+                } finally {
+                    task.onComplete.complete(null); // still incomplete only if the task failed
+                }
             }
         } finally {
             this.releaseSkyLightEngine(skyEngine);
@@ -617,6 +622,7 @@ public final class StarLightInterface {
                                 try {
                                     handleUpdateInternal(tasks, skyEngine, blockEngine);
                                 } finally {
+                                    queue.finishTask(tasks);
                                     this.releaseSkyLightEngine(skyEngine);
                                     this.releaseBlockLightEngine(blockEngine);
                                 }
@@ -686,6 +692,8 @@ public final class StarLightInterface {
         };
         protected final StarLightInterface manager;
         protected final LongPriorityQueue dirtyPos = LongPriorityQueues.synchronize(new LongArrayFIFOQueue());
+        // taken from chunkTasks but not finished yet, so that sync futures still cover them
+        private final ConcurrentHashMap<Long, ChunkTasks> runningTasks = new ConcurrentHashMap<>();
 
         public ConcurrentLightQueue(final StarLightInterface manager) {
             this.manager = manager;
@@ -745,7 +753,12 @@ public final class StarLightInterface {
 
         @Override
         public CompletableFuture<Void> getChunkSyncFuture(final int chunkX, final int chunkZ) {
-            final ChunkTasks tasks = this.getChunkTasksOrNull(CoordinateUtils.getChunkKey(chunkX, chunkZ));
+            final long key = CoordinateUtils.getChunkKey(chunkX, chunkZ);
+            // pending tasks run after the running ones, so their future covers both
+            ChunkTasks tasks = this.getChunkTasksOrNull(key);
+            if (tasks == null) {
+                tasks = this.runningTasks.get(key);
+            }
             if (tasks == null) {
                 return CompletableFuture.completedFuture(null);
             } else {
@@ -758,14 +771,21 @@ public final class StarLightInterface {
             long stamp = this.tasksLock.writeLock();
             try {
                 tasks = this.chunkTasks.remove(key);
+                // inside the lock, so a reader that no longer sees it pending sees it running
+                this.runningTasks.put(key, Objects.requireNonNull(tasks));
             } finally {
                 this.tasksLock.unlockWrite(stamp);
             }
-            Objects.requireNonNull(tasks);
             synchronized (tasks) {
                 tasks.isExecuting = true;
             }
             return tasks;
+        }
+
+        private void finishTask(final ChunkTasks tasks) {
+            // still incomplete only if the task failed: the light ticket and the sync futures must not wait forever
+            tasks.onComplete.complete(null);
+            this.runningTasks.remove(tasks.chunkCoordinate, tasks);
         }
 
         private ChunkTasks enqueueImpl(long key, Consumer<ChunkTasks> action) {
@@ -866,6 +886,7 @@ public final class StarLightInterface {
         protected final Long2ObjectLinkedOpenHashMap<ChunkTasks> chunkTasks = new Long2ObjectLinkedOpenHashMap<>();
         protected final StarLightInterface manager;
         protected volatile boolean queueDirty = false;
+        private ChunkTasks lastRemovedTask; // may still be running
 
         public SimpleLightQueue(final StarLightInterface manager) {
             this.manager = manager;
@@ -932,7 +953,11 @@ public final class StarLightInterface {
         }
 
         public synchronized CompletableFuture<Void> getChunkSyncFuture(final int chunkX, final int chunkZ) {
-            final ChunkTasks tasks = this.chunkTasks.get(CoordinateUtils.getChunkKey(chunkX, chunkZ));
+            final long key = CoordinateUtils.getChunkKey(chunkX, chunkZ);
+            ChunkTasks tasks = this.chunkTasks.get(key);
+            if (tasks == null && this.lastRemovedTask != null && this.lastRemovedTask.chunkCoordinate == key) {
+                tasks = this.lastRemovedTask;
+            }
             if (tasks == null) {
                 return CompletableFuture.completedFuture(null);
             } else {
@@ -955,7 +980,7 @@ public final class StarLightInterface {
             if (this.chunkTasks.isEmpty()) {
                 return null;
             }
-            return this.chunkTasks.removeFirst();
+            return this.lastRemovedTask = this.chunkTasks.removeFirst();
         }
     }
 

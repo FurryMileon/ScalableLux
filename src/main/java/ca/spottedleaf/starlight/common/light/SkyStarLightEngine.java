@@ -306,6 +306,9 @@ public final class SkyStarLightEngine extends StarLightEngine {
         final BlockState conditionallyOpaqueState;
         this.recalcCenterPos.set(worldX, worldY, worldZ);
         int opacity = Math.max(1, centerState.getLightDampening());
+        if (opacity >= 15) {
+            return 0; // sky light has no emitters, and no neighbour can get light through
+        }
         if (((ExtendedAbstractBlockState)centerState).scalablelux$isConditionallyFullOpaque()) {
             conditionallyOpaqueState = centerState;
         } else {

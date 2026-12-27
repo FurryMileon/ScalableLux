@@ -614,13 +614,20 @@ public final class StarLightInterface {
                     () -> {
                         final LightQueue.ChunkTasks tasks = queue.takeTask(pos);
                         try {
-                            final SkyStarLightEngine sky = this.getSkyLightEngine();
-                            final BlockStarLightEngine block = this.getBlockLightEngine();
-                            try {
-                                this.handleUpdateInternal(tasks, sky, block);
-                            } finally {
-                                this.releaseSkyLightEngine(sky);
-                                this.releaseBlockLightEngine(block);
+                            // The generation runnable borrows its own engines. Only take a
+                            // second pair if this key has also accumulated live updates.
+                            if (tasks.changedPositions.isEmpty() && tasks.changedSectionSet == null
+                                    && tasks.queuedEdgeChecksSky == null && tasks.queuedEdgeChecksBlock == null) {
+                                this.handleUpdateInternal(tasks, null, null);
+                            } else {
+                                final SkyStarLightEngine sky = this.getSkyLightEngine();
+                                final BlockStarLightEngine block = this.getBlockLightEngine();
+                                try {
+                                    this.handleUpdateInternal(tasks, sky, block);
+                                } finally {
+                                    this.releaseSkyLightEngine(sky);
+                                    this.releaseBlockLightEngine(block);
+                                }
                             }
                         } finally {
                             queue.finishTask(tasks);
@@ -736,7 +743,7 @@ public final class StarLightInterface {
         public synchronized LightQueue.ChunkTasks queueChunkLighting(final ChunkPos pos, final Runnable lightTask) {
             return this.enqueueImpl(CoordinateUtils.getChunkKey(pos), tasks -> {
                 if (tasks.lightTasks == null) {
-                    tasks.lightTasks = new ArrayList<>();
+                    tasks.lightTasks = new ArrayList<>(1);
                 }
                 tasks.lightTasks.add(lightTask);
             });
@@ -931,7 +938,7 @@ public final class StarLightInterface {
         public synchronized LightQueue.ChunkTasks queueChunkLighting(final ChunkPos pos, final Runnable lightTask) {
             final ChunkTasks tasks = this.chunkTasks.computeIfAbsent(CoordinateUtils.getChunkKey(pos), ChunkTasks::new);
             if (tasks.lightTasks == null) {
-                tasks.lightTasks = new ArrayList<>();
+                tasks.lightTasks = new ArrayList<>(1);
             }
             tasks.lightTasks.add(lightTask);
 

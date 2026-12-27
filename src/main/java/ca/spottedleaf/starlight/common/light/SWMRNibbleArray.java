@@ -340,18 +340,13 @@ public final class SWMRNibbleArray {
         synchronized (this) {
             if (this.stateUpdating == INIT_STATE_NULL || this.stateUpdating == INIT_STATE_UNINIT) {
                 this.storageVisible = null;
-            } else {
-                if (this.storageVisible == null) {
-                    this.storageVisible = this.storageUpdating.clone();
-                } else {
-                    if (this.storageUpdating != this.storageVisible) {
-                        System.arraycopy(this.storageUpdating, 0, this.storageVisible, 0, ARRAY_SIZE);
-                    }
-                }
-
-                if (this.storageUpdating != this.storageVisible) {
-                    freeBytes(this.storageUpdating);
-                }
+            } else if (this.storageVisible == null) {
+                // The first writer owns this buffer. Publish it, don't return it to the pool.
+                // Clearing updatingDirty below makes the next write copy before modifying it.
+                this.storageVisible = this.storageUpdating;
+            } else if (this.storageUpdating != this.storageVisible) {
+                System.arraycopy(this.storageUpdating, 0, this.storageVisible, 0, ARRAY_SIZE);
+                freeBytes(this.storageUpdating);
                 this.storageUpdating = this.storageVisible;
             }
             this.updatingDirty = false;

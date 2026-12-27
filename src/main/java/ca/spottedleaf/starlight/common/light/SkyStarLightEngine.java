@@ -445,7 +445,9 @@ public final class SkyStarLightEngine extends StarLightEngine {
         this.performLightDecrease(lightAccess);
     }
 
-    protected final int[] heightMapGen = new int[32 * 32];
+    private boolean lightSky(final int chunkX, final int highest, final int chunkZ) {
+        return this.initialLight().scanSky(this, chunkX, highest, chunkZ);
+    }
 
     @Override
     protected void lightChunk(final LightChunkGetter lightAccess, final ChunkAccess chunk, final boolean needsEdgeChecks) {
@@ -514,6 +516,9 @@ public final class SkyStarLightEngine extends StarLightEngine {
 
                 for (int currY = highestNonEmptySection << 4, maxY = currY | 15; currY <= maxY; ++currY) {
                     for (int i = 0, currX = startX, currZ = startZ; i < 16; ++i, currX += incX, currZ += incZ) {
+                        if (neighbourNibble.getUpdating(currX + direction.x, currY, currZ + direction.z) >= 14) {
+                            continue; // a horizontal offer loses at least one level
+                        }
                         this.appendToIncreaseQueue(
                                 ((currX + (currZ << 6) + (currY << (6 + 6)) + encodeOffset) & ((1L << (6 + 6 + 16)) - 1))
                                         | (15L << (6 + 6 + 16)) // we know we're at full lit here
@@ -529,7 +534,8 @@ public final class SkyStarLightEngine extends StarLightEngine {
             }
         }
 
-        if (highestNonEmptySection >= this.minSection) {
+        if (highestNonEmptySection >= this.minSection &&
+                (!needsEdgeChecks || this.isClientSide || !this.lightSky(chunkX, highestNonEmptySection, chunkZ))) {
             // fill out our other sources
             final int minX = chunkPos.x() << 4;
             final int maxX = chunkPos.x() << 4 | 15;

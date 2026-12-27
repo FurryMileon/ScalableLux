@@ -243,6 +243,12 @@ public final class BlockStarLightEngine extends StarLightEngine {
         this.setLightLevel(x, y, z, emittedLight);
     }
 
+    private void propagateSources(final LightChunkGetter lightAccess) {
+        // Client updates need per-block notifications. Drain sparse queues directly.
+        if (!this.isClientSide && InitialLight.isDense(this)) this.initialLight().propagateBlock(this);
+        this.performLightIncrease(lightAccess);
+    }
+
     @Override
     public void lightChunk(final LightChunkGetter lightAccess, final ChunkAccess chunk, final boolean needsEdgeChecks) {
         // setup sources
@@ -250,7 +256,7 @@ public final class BlockStarLightEngine extends StarLightEngine {
 
         if (needsEdgeChecks) {
             // not required to propagate here, but this will reduce the hit of the edge checks
-            this.performLightIncrease(lightAccess);
+            this.propagateSources(lightAccess);
 
             // verify neighbour edges
             this.checkChunkEdges(lightAccess, chunk, this.minLightSection, this.maxLightSection);

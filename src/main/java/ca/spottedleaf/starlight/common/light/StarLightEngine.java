@@ -1111,6 +1111,13 @@ public abstract class StarLightEngine {
         }
     }
 
+    private InitialLight initialLight;
+
+    final InitialLight initialLight() {
+        if (this.initialLight == null) this.initialLight = new InitialLight(this);
+        return this.initialLight;
+    }
+
     protected final void performLightIncrease(final LightChunkGetter lightAccess) {
         final BlockGetter world = lightAccess.getLevel();
         long[] queue = this.increaseQueue;

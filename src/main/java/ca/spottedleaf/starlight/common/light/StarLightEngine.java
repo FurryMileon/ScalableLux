@@ -20,9 +20,13 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.LightChunkGetter;
+import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -472,6 +476,47 @@ public abstract class StarLightEngine {
     protected final int[] chunkCheckDelayedUpdatesCenter = new int[16 * 16];
     protected final int[] chunkCheckDelayedUpdatesNeighbour = new int[16 * 16];
 
+    private static final VarHandle LONGS = MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.LITTLE_ENDIAN);
+
+    // One bit per column with light on the face or one block inside it.
+    private static int litStrip(final SWMRNibbleArray nibble, final int y, final int dx, final int dz) {
+        if (nibble == null || nibble.storageUpdating == null) return 0;
+        final byte[] data = nibble.storageUpdating;
+        final int base = (y & 15) << 7;
+        if (dx == 0) {
+            final int start = dz > 0 ? base + 14 * 8 : base;
+            final long pair = (long)LONGS.get(data, start) | (long)LONGS.get(data, start + 8);
+            // A nonzero nibble either has its high bit set or sets it when we add seven.
+            final long low = 0x7777777777777777L;
+            return (int)Long.compress(pair | ((pair & low) + low), ~low);
+        }
+        final int start = dx > 0 ? base + 7 : base;
+        int lit = 0;
+        for (int i = 0; i < 16; ++i) {
+            if (data[start + i * 8] != 0) lit |= 1 << i;
+        }
+        return lit;
+    }
+
+    private boolean touchesLight(final int x, final int y, final int z, final int dx, final int dz) {
+        return this.getLightLevel(x, y, z) > 1 || this.getLightLevel(x + dx, y, z + dz) > 1;
+    }
+
+    private static int edgeEmitters(final LevelChunkSection section, final PalettedContainer.Data<BlockState> data) {
+        return data == null || section.hasOnlyAir() ? -1 : LightPalette.emittingIds(data.palette());
+    }
+
+    private static boolean emits(final LevelChunkSection section, final int index,
+                                 final PalettedContainer.Data<BlockState> data, final int emitters) {
+        if (emitters >= 0) {
+            return emitters != 0 && (emitters & (1 << data.storage().get(index))) != 0;
+        }
+        // A wrapper of getBlockState can expose emitters that aren't in the palette.
+        final BlockState state = section == null || section.hasOnlyAir() ? AIR_BLOCK_STATE
+                : section.getBlockState(index & 15, index >>> 8, (index >>> 4) & 15);
+        return (state.getLightEmission() & 15) != 0;
+    }
+
     protected void checkChunkEdge(final LightChunkGetter lightAccess, final ChunkAccess chunk,
                                   final int chunkX, final int chunkY, final int chunkZ) {
         final SWMRNibbleArray currNibble = this.getNibbleFromCache(chunkX, chunkY, chunkZ);
@@ -527,9 +572,31 @@ public abstract class StarLightEngine {
                 startX = chunkX << 4;
             }
 
+            final int nx = chunkX + neighbourOffX, nz = chunkZ + neighbourOffZ;
+            final LevelChunkSection centerSection = this.getChunkSection(chunkX, chunkY, chunkZ);
+            final LevelChunkSection neighbourSection = this.getChunkSection(nx, chunkY, nz);
+            final boolean plain = !this.skylightPropagator && LightPalette.PLAIN_BLOCK_READS;
+            final PalettedContainer.Data<BlockState> centerData = plain ? LightPalette.plainData(centerSection) : null;
+            final PalettedContainer.Data<BlockState> neighbourData = plain ? LightPalette.plainData(neighbourSection) : null;
+            final int centerEmitters = edgeEmitters(centerSection, centerData);
+            final int neighbourEmitters = edgeEmitters(neighbourSection, neighbourData);
+            final boolean noEmitters = this.skylightPropagator || (centerEmitters | neighbourEmitters) == 0;
+            int below = litStrip(this.getNibbleFromCache(chunkX, chunkY - 1, chunkZ), 15, neighbourOffX, neighbourOffZ)
+                    | litStrip(this.getNibbleFromCache(nx, chunkY - 1, nz), 15, -neighbourOffX, -neighbourOffZ);
+            int row = litStrip(currNibble, 0, neighbourOffX, neighbourOffZ)
+                    | litStrip(neighbourNibble, 0, -neighbourOffX, -neighbourOffZ);
             int centerDelayedChecks = 0;
             int neighbourDelayedChecks = 0;
             for (int currY = chunkY << 4, maxY = currY | 15; currY <= maxY; ++currY) {
+                final int above = litStrip(currY == maxY ? this.getNibbleFromCache(chunkX, chunkY + 1, chunkZ) : currNibble, currY + 1, neighbourOffX, neighbourOffZ)
+                        | litStrip(currY == maxY ? this.getNibbleFromCache(nx, chunkY + 1, nz) : neighbourNibble, currY + 1, -neighbourOffX, -neighbourOffZ);
+                // Cover all six neighbours of both face cells, including across the ends of the strip.
+                int active = below | row | above | (row << 1) | (row >>> 1);
+                if (this.touchesLight(startX - incX, currY, startZ - incZ, neighbourOffX, neighbourOffZ)) active |= 1;
+                if (this.touchesLight(startX + 16 * incX, currY, startZ + 16 * incZ, neighbourOffX, neighbourOffZ)) active |= 1 << 15;
+                below = row;
+                row = above;
+                if (noEmitters && active == 0) continue;
                 for (int i = 0, currX = startX, currZ = startZ; i < 16; ++i, currX += incX, currZ += incZ) {
                     final int neighbourX = currX + neighbourOffX;
                     final int neighbourZ = currZ + neighbourOffZ;
@@ -537,12 +604,24 @@ public abstract class StarLightEngine {
                     final int currentIndex = (currX & 15) |
                             ((currZ & 15)) << 4 |
                             ((currY & 15) << 8);
-                    final int currentLevel = currNibble.getUpdating(currentIndex);
-
                     final int neighbourIndex =
                             (neighbourX & 15) |
                             ((neighbourZ & 15)) << 4 |
                             ((currY & 15) << 8);
+
+                    // Zero on both sides, no neighbour can contribute. Only an emitter can change it.
+                    if ((active & (1 << i)) == 0) {
+                        if (!noEmitters) {
+                            if (emits(centerSection, currentIndex, centerData, centerEmitters)) {
+                                this.chunkCheckDelayedUpdatesCenter[centerDelayedChecks++] = currentIndex;
+                            }
+                            if (emits(neighbourSection, neighbourIndex, neighbourData, neighbourEmitters)) {
+                                this.chunkCheckDelayedUpdatesNeighbour[neighbourDelayedChecks++] = neighbourIndex;
+                            }
+                        }
+                        continue;
+                    }
+                    final int currentLevel = currNibble.getUpdating(currentIndex);
                     final int neighbourLevel = neighbourNibble.getUpdating(neighbourIndex);
 
                     // the checks are delayed because the checkBlock method clobbers light values - which then

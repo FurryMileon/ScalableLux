@@ -3,14 +3,12 @@ package ca.spottedleaf.starlight.common.light;
 import ca.spottedleaf.starlight.common.blockstate.ExtendedAbstractBlockState;
 import ca.spottedleaf.starlight.common.chunk.ExtendedChunk;
 import net.minecraft.core.BlockPos;
-import net.minecraft.util.SimpleBitStorage;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.LightChunkGetter;
-import net.minecraft.world.level.chunk.Palette;
 import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
@@ -211,41 +209,21 @@ public final class BlockStarLightEngine extends StarLightEngine {
                 continue;
             }
             final PalettedContainer<BlockState> states = section.states;
-            final PalettedContainer.Data<BlockState> data = states.data;
             final int offY = sectionY << 4;
 
-            // index = x | (z << 4) | (y << 8)
-            if (data.storage() instanceof SimpleBitStorage storage && storage.getBits() == 4) {
-                // almost every section: 16 palette ids per long, so find the emitting ids once and only test those
-                final Palette<BlockState> palette = data.palette();
-                int emittingIds = 0;
-                for (int id = 0, len = palette.getSize(); id < len; ++id) {
-                    if (palette.valueFor(id).getLightEmission() > 0) {
-                        emittingIds |= 1 << id;
-                    }
-                }
-                final long[] words = storage.getRaw();
-                for (int i = 0; i < words.length; ++i) {
-                    long word = words[i];
-                    for (int index = i * 16, end = index + 16; index < end; ++index, word >>>= 4) {
-                        final int id = (int)word & 0xF;
-                        if ((emittingIds & (1 << id)) != 0) {
-                            this.queueSource(palette.valueFor(id), offX | (index & 15), offY | (index >>> 8), offZ | ((index >>> 4) & 15));
-                        }
-                    }
-                }
-            } else {
-                for (int index = 0; index < (16 * 16 * 16); ++index) {
-                    final BlockState state = states.get(index);
-                    if (state.getLightEmission() > 0) {
-                        this.queueSource(state, offX | (index & 15), offY | (index >>> 8), offZ | ((index >>> 4) & 15));
-                    }
+            // A virtual palette reader can expose a source absent from the packed words.
+            for (int index = 0; index < 4096; ++index) {
+                if (states.get(index).getLightEmission() > 0) {
+                    this.queueSource(offX | (index & 15), offY | (index >>> 8), offZ | ((index >>> 4) & 15));
                 }
             }
         }
     }
 
-    private void queueSource(final BlockState blockState, final int x, final int y, final int z) {
+    private void queueSource(final int x, final int y, final int z) {
+        // The indexed palette discovers candidates; the section getter determines both
+        // emission and the outgoing faces. Mods can override either read independently.
+        final BlockState blockState = this.getBlockState(x, y, z);
         final int emittedLight = blockState.getLightEmission() & this.emittedLightMask;
 
         if (emittedLight <= this.getLightLevel(x, y, z)) {

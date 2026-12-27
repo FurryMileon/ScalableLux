@@ -10,6 +10,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.DataLayer;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.chunk.storage.SerializableChunkData;
 import org.slf4j.Logger;
@@ -109,15 +110,20 @@ public final class SaveUtil {
                     skyNibbles[y - minSection] = SWMRNibbleArray.fromVanilla(section.skyLight()); // clone for data safety
                 }
             }
-            // workaround vanilla quirk: skylight in sections below sections with initialized skylight is zero
+            // An omitted sky layer next to blocks is initialized darkness. An omitted
+            // layer in an air gap inherits the bottom row of the next layer above.
+            // Keep the latter null: forceLoadInChunk can still extrude it if a
+            // neighbouring chunk needs a materialized layer for propagation.
             {
+                final LevelChunkSection[] sections = into.getSections();
                 boolean fillWithZero = false;
                 for (int i = skyNibbles.length - 1; i >= 0; i--) {
                     if (!skyNibbles[i].isNullNibbleVisible()) {
                         fillWithZero = true;
                         continue;
                     }
-                    if (fillWithZero) {
+                    // The light array has one padding section below the block array.
+                    if (fillWithZero && (hasBlocks(sections, i) || hasBlocks(sections, i - 1) || hasBlocks(sections, i - 2))) {
                         skyNibbles[i].setNonNull();
                         skyNibbles[i].updateVisible();
                     }
@@ -129,6 +135,10 @@ public final class SaveUtil {
         ((ExtendedChunk)into).scalablelux$setSkyNibbles(skyNibbles);
 
         into.setLightCorrect(lit); // now we set lit here, only after we've correctly parsed data
+    }
+
+    private static boolean hasBlocks(final LevelChunkSection[] sections, final int index) {
+        return index >= 0 && index < sections.length && sections[index] != null && !sections[index].hasOnlyAir();
     }
 
     private SaveUtil() {}

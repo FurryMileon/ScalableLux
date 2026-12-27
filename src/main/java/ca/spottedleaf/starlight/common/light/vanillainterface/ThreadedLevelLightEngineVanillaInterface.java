@@ -96,14 +96,14 @@ public class ThreadedLevelLightEngineVanillaInterface extends ThreadedLevelLight
             return;
         }
 
-        if (updateFuture.isTicketAdded) {
-            // ticket already added
-            return;
-        }
-        updateFuture.isTicketAdded = true;
-
         final int references;
         synchronized (this.scalablelux$chunksBeingWorkedOn) {
+            // With thread-safe ticket hooks several producers can append to one batch.
+            // Claim its one reference and cleanup together with the per-key count.
+            if (updateFuture.isTicketAdded) {
+                return;
+            }
+            updateFuture.isTicketAdded = true;
             references = this.scalablelux$chunksBeingWorkedOn.addTo(key, 1);
         }
         if (references == 0) {

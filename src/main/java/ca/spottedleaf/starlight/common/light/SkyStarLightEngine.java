@@ -46,9 +46,6 @@ public final class SkyStarLightEngine extends StarLightEngine {
      */
 
     protected final int[] heightMapBlockChange = new int[16 * 16];
-    {
-        Arrays.fill(this.heightMapBlockChange, Integer.MIN_VALUE); // clear heightmap
-    }
 
     protected final boolean[] nullPropagationCheckCache;
 
@@ -366,7 +363,8 @@ public final class SkyStarLightEngine extends StarLightEngine {
         final int chunkZ = atChunk.getPos().z();
         final int heightMapOffset = chunkX * -16 + (chunkZ * (-16 * 16));
 
-        // setup heightmap for changes
+        // A previous batch may have thrown before visiting every changed column.
+        Arrays.fill(this.heightMapBlockChange, Integer.MIN_VALUE);
         for (final BlockPos pos : positions) {
             final int index = pos.getX() + (pos.getZ() << 4) + heightMapOffset;
             final int curr = this.heightMapBlockChange[index];
@@ -386,7 +384,6 @@ public final class SkyStarLightEngine extends StarLightEngine {
                 // not changed
                 continue;
             }
-            this.heightMapBlockChange[index] = Integer.MIN_VALUE; // restore default for next caller
 
             final int columnX = (index & 15) | (chunkX << 4);
             final int columnZ = (index >>> 4) | (chunkZ << 4);

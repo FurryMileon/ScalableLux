@@ -275,6 +275,9 @@ public abstract class StarLightEngine {
     }
 
     protected final void destroyCaches() {
+        // Entries use this cache's coordinate offsets. A failed task must not leave any of
+        // them in a pooled engine for the next chunk's initial source queue.
+        this.increaseQueueInitialLength = this.decreaseQueueInitialLength = 0;
         Arrays.fill(this.sectionCache, null);
         Arrays.fill(this.nibbleCache, null);
         Arrays.fill(this.chunkCache, null);
@@ -429,8 +432,8 @@ public abstract class StarLightEngine {
 
     public final void blocksChangedInChunk(final LightChunkGetter lightAccess, final int chunkX, final int chunkZ,
                                            final Set<BlockPos> positions, final Boolean[] changedSections) {
-        this.setupCaches(lightAccess, chunkX * 16 + 7, 128, chunkZ * 16 + 7, true, true);
         try {
+            this.setupCaches(lightAccess, chunkX * 16 + 7, 128, chunkZ * 16 + 7, true, true);
             final ChunkAccess chunk = this.getChunkInCache(chunkX, chunkZ);
             if (chunk == null) {
                 return;
@@ -706,8 +709,8 @@ public abstract class StarLightEngine {
     public final void forceHandleEmptySectionChanges(final LightChunkGetter lightAccess, final ChunkAccess chunk, final Boolean[] emptinessChanges) {
         final int chunkX = chunk.getPos().x();
         final int chunkZ = chunk.getPos().z();
-        this.setupCaches(lightAccess, chunkX * 16 + 7, 128, chunkZ * 16 + 7, true, true);
         try {
+            this.setupCaches(lightAccess, chunkX * 16 + 7, 128, chunkZ * 16 + 7, true, true);
             // force current chunk into cache
             this.setChunkInCache(chunkX, chunkZ, chunk);
             this.setBlocksForChunkInCache(chunkX, chunkZ, chunk.getSections());
@@ -726,8 +729,8 @@ public abstract class StarLightEngine {
 
     public final void handleEmptySectionChanges(final LightChunkGetter lightAccess, final int chunkX, final int chunkZ,
                                                 final Boolean[] emptinessChanges) {
-        this.setupCaches(lightAccess, chunkX * 16 + 7, 128, chunkZ * 16 + 7, true, true);
         try {
+            this.setupCaches(lightAccess, chunkX * 16 + 7, 128, chunkZ * 16 + 7, true, true);
             final ChunkAccess chunk = this.getChunkInCache(chunkX, chunkZ);
             if (chunk == null) {
                 return;
@@ -869,8 +872,8 @@ public abstract class StarLightEngine {
     }
 
     public final void checkChunkEdges(final LightChunkGetter lightAccess, final int chunkX, final int chunkZ) {
-        this.setupCaches(lightAccess, chunkX * 16 + 7, 128, chunkZ * 16 + 7, true, false);
         try {
+            this.setupCaches(lightAccess, chunkX * 16 + 7, 128, chunkZ * 16 + 7, true, false);
             final ChunkAccess chunk = this.getChunkInCache(chunkX, chunkZ);
             if (chunk == null) {
                 return;
@@ -883,8 +886,8 @@ public abstract class StarLightEngine {
     }
 
     public final void checkChunkEdges(final LightChunkGetter lightAccess, final int chunkX, final int chunkZ, final ShortCollection sections) {
-        this.setupCaches(lightAccess, chunkX * 16 + 7, 128, chunkZ * 16 + 7, true, false);
         try {
+            this.setupCaches(lightAccess, chunkX * 16 + 7, 128, chunkZ * 16 + 7, true, false);
             final ChunkAccess chunk = this.getChunkInCache(chunkX, chunkZ);
             if (chunk == null) {
                 return;
@@ -907,9 +910,8 @@ public abstract class StarLightEngine {
     public final void light(final LightChunkGetter lightAccess, final ChunkAccess chunk, final Boolean[] emptySections) {
         final int chunkX = chunk.getPos().x();
         final int chunkZ = chunk.getPos().z();
-        this.setupCaches(lightAccess, chunkX * 16 + 7, 128, chunkZ * 16 + 7, true, true);
-
         try {
+            this.setupCaches(lightAccess, chunkX * 16 + 7, 128, chunkZ * 16 + 7, true, true);
             final SWMRNibbleArray[] nibbles = getFilledEmptyLight(this.maxLightSection - this.minLightSection + 1);
             // force current chunk into cache
             this.setChunkInCache(chunkX, chunkZ, chunk);

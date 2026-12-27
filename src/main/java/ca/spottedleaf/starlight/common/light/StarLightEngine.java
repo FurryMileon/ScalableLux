@@ -113,6 +113,9 @@ public abstract class StarLightEngine {
     protected final BlockPos.MutableBlockPos mutablePos2 = new BlockPos.MutableBlockPos();
     protected final BlockPos.MutableBlockPos mutablePos3 = new BlockPos.MutableBlockPos();
 
+    // One boolean per block section with two empty entries at either end.
+    private final boolean[] nonEmptyNearby;
+
     protected int encodeOffsetX;
     protected int encodeOffsetY;
     protected int encodeOffsetZ;
@@ -148,7 +151,8 @@ public abstract class StarLightEngine {
 
         this.sectionCache = new LevelChunkSection[5 * 5 * ((this.maxLightSection - this.minLightSection + 1) + 2)]; // add two extra sections for buffer
         this.nibbleCache = new SWMRNibbleArray[5 * 5 * ((this.maxLightSection - this.minLightSection + 1) + 2)]; // add two extra sections for buffer
-        this.notifyUpdateCache = new boolean[5 * 5 * ((this.maxLightSection - this.minLightSection + 1) + 2)]; // add two extra sections for buffer
+        this.notifyUpdateCache = this.isClientSide ? new boolean[this.nibbleCache.length] : null;
+        this.nonEmptyNearby = new boolean[this.maxSection - this.minSection + 5];
     }
 
     protected final void setupEncodeOffset(final int centerX, final int centerY, final int centerZ) {
@@ -227,9 +231,8 @@ public abstract class StarLightEngine {
     }
 
     protected final void setBlocksForChunkInCache(final int chunkX, final int chunkZ, final LevelChunkSection[] sections) {
-        for (int cy = this.minLightSection; cy <= this.maxLightSection; ++cy) {
-            this.setChunkSectionInCache(chunkX, cy, chunkZ,
-                    sections == null ? null : (cy >= this.minSection && cy <= this.maxSection ? sections[cy - this.minSection] : null));
+        for (int cy = this.minSection; cy <= this.maxSection; ++cy) {
+            this.setChunkSectionInCache(chunkX, cy, chunkZ, sections == null ? null : sections[cy - this.minSection]);
         }
     }
 
@@ -260,7 +263,8 @@ public abstract class StarLightEngine {
     protected final void updateVisible(final LightChunkGetter lightAccess) {
         for (int index = 0, max = this.nibbleCache.length; index < max; ++index) {
             final SWMRNibbleArray nibble = this.nibbleCache[index];
-            if (!this.notifyUpdateCache[index] && (nibble == null || !nibble.isDirty())) {
+            final boolean notify = this.isClientSide && this.notifyUpdateCache[index];
+            if (!notify && (nibble == null || !nibble.isDirty())) {
                 continue;
             }
 
@@ -268,7 +272,7 @@ public abstract class StarLightEngine {
             final int chunkZ = ((index / 5) % 5) - this.chunkOffsetZ;
             final int ySections = this.maxSection - this.minSection + 1;
             final int chunkY = ((index / (5*5)) % (ySections + 2 + 2)) - this.chunkOffsetY;
-            if ((nibble != null && nibble.updateVisible()) || this.notifyUpdateCache[index]) {
+            if ((nibble != null && nibble.updateVisible()) || notify) {
                 lightAccess.onLightUpdate(this.skylightPropagator ? LightLayer.SKY : LightLayer.BLOCK, SectionPos.of(chunkX, chunkY, chunkZ));
             }
         }
@@ -811,47 +815,36 @@ public abstract class StarLightEngine {
         // init checks.
         for (int dz = -1; dz <= 1; ++dz) {
             for (int dx = -1; dx <= 1; ++dx) {
-                // does this neighbour have 1 radius loaded?
+                if (this.getChunkInCache(chunkX + dx, chunkZ + dz) == null) {
+                    continue; // no nibbles here to initialise or remove
+                }
+                // Collapse the horizontal 3x3 first. Adjacent Y checks reuse two of
+                // the same planes; keep the original top-down nibble/extrusion order.
+                final boolean[] nearby = this.nonEmptyNearby;
+                Arrays.fill(nearby, false);
                 boolean neighboursLoaded = true;
-                neighbour_loaded_search:
                 for (int dz2 = -1; dz2 <= 1; ++dz2) {
                     for (int dx2 = -1; dx2 <= 1; ++dx2) {
-                        if (this.getEmptinessMap(dx + dx2 + chunkX, dz + dz2 + chunkZ) == null) {
+                        final int x = chunkX + dx + dx2, z = chunkZ + dz + dz2;
+                        final boolean[] map = this.getEmptinessMap(x, z);
+                        if (map != null) {
+                            for (int i = 0; i < map.length; ++i) {
+                                nearby[i + 2] |= !map[i];
+                            }
+                        } else {
                             neighboursLoaded = false;
-                            break neighbour_loaded_search;
+                            if (this.getChunkInCache(x, z) == null) continue;
+                            for (int y = this.minSection; y <= this.maxSection; ++y) {
+                                final LevelChunkSection section = this.getChunkSection(x, y, z);
+                                nearby[y - this.minSection + 2] |= section != null && !section.hasOnlyAir();
+                            }
                         }
                     }
                 }
 
                 for (int sectionY = this.maxLightSection; sectionY >= this.minLightSection; --sectionY) {
-                    // check neighbours to see if we need to de-init this one
-                    boolean allEmpty = true;
-                    neighbour_search:
-                    for (int dy2 = -1; dy2 <= 1; ++dy2) {
-                        for (int dz2 = -1; dz2 <= 1; ++dz2) {
-                            for (int dx2 = -1; dx2 <= 1; ++dx2) {
-                                final int y = sectionY + dy2;
-                                if (y < this.minSection || y > this.maxSection) {
-                                    // empty
-                                    continue;
-                                }
-                                final boolean[] emptinessMap = this.getEmptinessMap(dx + dx2 + chunkX, dz + dz2 + chunkZ);
-                                if (emptinessMap != null) {
-                                    if (!emptinessMap[y - this.minSection]) {
-                                        allEmpty = false;
-                                        break neighbour_search;
-                                    }
-                                } else {
-                                    final LevelChunkSection section = this.getChunkSection(dx + dx2 + chunkX, y, dz + dz2 + chunkZ);
-                                    if (section != null && !section.hasOnlyAir()) {
-                                        allEmpty = false;
-                                        break neighbour_search;
-                                    }
-                                }
-                            }
-                        }
-                    }
-
+                    final int index = sectionY - this.minSection + 2;
+                    final boolean allEmpty = !(nearby[index - 1] | nearby[index] | nearby[index + 1]);
                     if (allEmpty & neighboursLoaded) {
                         // can only de-init when neighbours are loaded
                         // de-init is fine to delay, as de-init is just an optimisation - it's not required for lighting

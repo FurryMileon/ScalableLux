@@ -18,6 +18,12 @@ public class ChunkSystemHooks {
         return false;
     }
 
+    // Only a chunk system observing applied mixins can certify the indexed
+    // palette reader, its storage and the emission query. Otherwise use the reader.
+    public static boolean canScanBlockSources() {
+        return false;
+    }
+
     public static boolean canScanSkySources() {
         return false;
     }

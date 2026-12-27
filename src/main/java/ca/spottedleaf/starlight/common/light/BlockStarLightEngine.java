@@ -190,6 +190,30 @@ public final class BlockStarLightEngine extends StarLightEngine {
         this.performLightDecrease(lightAccess);
     }
 
+    private boolean queuePackedSources(final LevelChunkSection section, final int offX, final int offY, final int offZ) {
+        final PalettedContainer.Data<BlockState> data = LightPalette.plainData(section);
+        if (data == null) return false;
+        final int emittingIds = LightPalette.emittingIds(data.palette());
+        if (emittingIds < 0) return false;
+
+        // One 16-wide X row per word. XOR the emitting id into each nibble;
+        // only zeros keep the high bit clear after OR with (low three bits + 7).
+        final long low = 0x7777777777777777L;
+        final long[] words = data.storage().getRaw();
+        for (int row = 0; row < words.length; ++row) {
+            long matches = 0;
+            for (int ids = emittingIds; ids != 0; ids &= ids - 1) {
+                final long diff = words[row] ^ (Integer.numberOfTrailingZeros(ids) * 0x1111111111111111L);
+                matches |= ~(diff | ((diff & low) + low)) & ~low;
+            }
+            for (; matches != 0; matches &= matches - 1) {
+                // As in the indexed scan, the section getter makes the final decision.
+                this.queueSource(offX | (Long.numberOfTrailingZeros(matches) >>> 2), offY | (row >>> 4), offZ | (row & 15));
+            }
+        }
+        return true;
+    }
+
     // gives each emitting block of the chunk its own light level and queues it for propagation, in section and index order
     protected final void queueSources(final ChunkAccess chunk) {
         final int offX = chunk.getPos().x() << 4;
@@ -211,6 +235,9 @@ public final class BlockStarLightEngine extends StarLightEngine {
             final PalettedContainer<BlockState> states = section.states;
             final int offY = sectionY << 4;
 
+            if (LightPalette.PLAIN_BLOCK_READS && this.queuePackedSources(section, offX, offY, offZ)) {
+                continue;
+            }
             // A virtual palette reader can expose a source absent from the packed words.
             for (int index = 0; index < 4096; ++index) {
                 if (states.get(index).getLightEmission() > 0) {

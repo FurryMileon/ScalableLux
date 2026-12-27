@@ -9,6 +9,7 @@
     "common.chunk.EmptyLevelChunkMixin",
     "common.chunk.ImposterProtoChunkMixin",
     "common.chunk.LevelChunkMixin",
+    "common.chunk.PalettedContainerAccess",
     "common.chunk.ProtoChunkMixin",
     "common.lightengine.ChunkMapMixin",
     "common.lightengine.LevelLightEngineMixin",

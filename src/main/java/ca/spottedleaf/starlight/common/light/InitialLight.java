@@ -1,6 +1,7 @@
 package ca.spottedleaf.starlight.common.light;
 
 import ca.spottedleaf.starlight.common.blockstate.ExtendedAbstractBlockState;
+import ca.spottedleaf.starlight.common.integration.v0.ChunkSystemHooks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 
@@ -15,6 +16,8 @@ final class InitialLight {
     private static final long EAST = WEST << 15;
     private static final long LOW_BITS = 0x1111111111111111L;
     private static final VarHandle LONGS = MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.LITTLE_ENDIAN);
+    private static final boolean PLAIN_SKY_READS = ChunkSystemHooks.canScanSkySources()
+            && StarLightEngine.AIR_BLOCK_STATE.getClass() == BlockState.class;
 
     // One word holds four rows. The word index is (encodedY << 2) | (z >> 2), so the engine's
     // two padding sections become guard words above and below, and the section stride is 64.
@@ -29,6 +32,25 @@ final class InitialLight {
         this.current = new long[words];
         this.next = new long[words];
         this.open = new long[words];
+    }
+
+    // Only skip reads proven to return ordinary air. Nonzero ids still use the
+    // section getter, including its face and opacity semantics.
+    private static long[] airFirstWords(LevelChunkSection section) {
+        final var data = LightPalette.plainData(section);
+        return data != null && data.palette().valueFor(0) == StarLightEngine.AIR_BLOCK_STATE
+                ? data.storage().getRaw() : null;
+    }
+
+    private static long occupied(long row) {
+        final long pairs = row | row >>> 1;
+        return Long.compress(pairs | pairs >>> 2, LOW_BITS);
+    }
+
+    private static long occupied(long[] rows, int first) {
+        final long a = rows[first], b = rows[first + 1], c = rows[first + 2], d = rows[first + 3];
+        if ((a | b | c | d) == 0) return 0;
+        return occupied(a) | occupied(b) << 16 | occupied(c) << 32 | occupied(d) << 48;
     }
 
     // Fresh sky sections are full above the highest non-empty section and uninitialised
@@ -59,13 +81,15 @@ final class InitialLight {
             if (nibble == null || nibble.isInitialisedUpdating()) return false;
             final LevelChunkSection section = engine.getChunkSection(chunkX, sy, chunkZ);
             final boolean air = section == null || section.hasOnlyAir();
+            final long[] rows = PLAIN_SKY_READS && !air ? airFirstWords(section) : null;
             for (int y = 15; y >= 0; --y) {
                 long active = 0;
                 for (int group = 0; group < 4; ++group) {
                     final int word = low - 4 + group;
                     long bits = seeds[word + 4];
                     if (bits != 0 && !air) {
-                        for (long left = bits; left != 0; left &= left - 1) {
+                        final long candidates = rows == null ? bits : bits & occupied(rows, (word & 63) << 2);
+                        for (long left = candidates; left != 0; left &= left - 1) {
                             final int bit = Long.numberOfTrailingZeros(left);
                             final BlockState state = section.getBlockState(bit & 15, y, (group << 2) | (bit >>> 4));
                             if (((ExtendedAbstractBlockState)state).scalablelux$isConditionallyFullOpaque()) {

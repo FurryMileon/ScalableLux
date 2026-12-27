@@ -629,7 +629,11 @@ public final class StarLightInterface {
                     },
                     CoordinateUtils.getChunkX(pos),
                     CoordinateUtils.getChunkZ(pos),
-                    2
+                    // setupCaches only exposes nibbles and sections in the inner 3x3. The outer
+                    // ring supplies status and emptiness maps, written only at a task's centre.
+                    // Two 3x3 locks intersect for every pair of centres at distance <= 2,
+                    // covering both nibble overlap and every outer-ring reader vs its writer.
+                    1
             );
         }
     }

@@ -131,6 +131,9 @@ public final class SWMRNibbleArray {
         return stringBuilder.toString();
     }
 
+    private static final byte[] ZERO = new byte[ARRAY_SIZE];
+    private static final SaveState EMPTY = new SaveState(null, INIT_STATE_UNINIT);
+
     public SaveState getSaveState() {
         return this.getSaveState(true);
     }
@@ -143,11 +146,11 @@ public final class SWMRNibbleArray {
                 return null;
             }
             if (state == INIT_STATE_UNINIT) {
-                return new SaveState(null, state);
+                return EMPTY;
             }
             final boolean zero = isAllZero(data);
             if (zero) {
-                return state == INIT_STATE_INIT ? new SaveState(null, INIT_STATE_UNINIT) : null;
+                return state == INIT_STATE_INIT ? EMPTY : null;
             } else {
                 return new SaveState(copy ? data.clone() : data, state);
             }
@@ -155,19 +158,7 @@ public final class SWMRNibbleArray {
     }
 
     protected static boolean isAllZero(final byte[] data) {
-        for (int i = 0; i < (ARRAY_SIZE >>> 4); ++i) {
-            byte whole = data[i << 4];
-
-            for (int k = 1; k < (1 << 4); ++k) {
-                whole |= data[(i << 4) | k];
-            }
-
-            if (whole != 0) {
-                return false;
-            }
-        }
-
-        return true;
+        return Arrays.equals(data, ZERO);
     }
 
     // operation type: updating on src, updating on other

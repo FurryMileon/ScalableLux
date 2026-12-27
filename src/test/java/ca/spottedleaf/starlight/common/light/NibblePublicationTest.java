@@ -38,6 +38,23 @@ public final class NibblePublicationTest {
         light.set(4095, 4);
         light.updateVisible();
         if (light.getVisible(0) != 0 || light.getVisible(4095) != 4) throw new AssertionError("stale pool bytes");
+
+        // The last nonzero nibble of an initialized section must survive saving, even
+        // when the section is temporarily hidden from the client during a decrease.
+        light.setHidden();
+        light.updateVisible();
+        final SWMRNibbleArray.SaveState hidden = light.getSaveState();
+        if (light.toVanillaNibble() != null || hidden == null || hidden.state != SWMRNibbleArray.INIT_STATE_HIDDEN
+                || (hidden.data[hidden.data.length - 1] & 0xff) != 0x40) throw new AssertionError("hidden light lost");
+        light.set(4095, 0);
+        light.updateVisible();
+        if (light.getSaveState() != null) throw new AssertionError("all-zero hidden light must be omitted");
+        light.setNonNull();
+        light.updateVisible();
+        final SWMRNibbleArray.SaveState dark = light.getSaveState();
+        if (dark == null || dark.data != null || dark.state != SWMRNibbleArray.INIT_STATE_UNINIT) {
+            throw new AssertionError("all-zero visible light must save as uninitialized");
+        }
     }
 
     private static byte[] newFullArray() {
